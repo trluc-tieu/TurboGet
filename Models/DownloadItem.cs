@@ -30,6 +30,7 @@ public class DownloadItem : INotifyPropertyChanged
     public string? Referer { get; set; }
     public string? CookieHeader { get; set; }
     public string? CustomUserAgent { get; set; }
+    internal bool NeedsReprobe { get; set; }
 
     public string Name
     {

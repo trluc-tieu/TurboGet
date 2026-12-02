@@ -89,6 +89,7 @@
                         <ContextMenu>
                             <MenuItem Header="▶ Bắt đầu / Tiếp tục" Click="BtnResume_Click"/>
                             <MenuItem Header="⏸ Tạm dừng" Click="BtnPause_Click"/>
+                            <MenuItem Header="🔗 Đổi link mới &amp; Tải tiếp..." Click="MenuUpdateLink_Click"/>
                             <Separator/>
                             <MenuItem Header="📄 Mở file" Click="MenuOpenFile_Click"/>
                             <MenuItem Header="📂 Mở thư mục chứa file" Click="BtnOpenFolder_Click"/>

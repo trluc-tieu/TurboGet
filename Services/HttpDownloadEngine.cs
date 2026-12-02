@@ -92,47 +92,14 @@ public sealed class HttpDownloadEngine : IDisposable
 
             if (isNewDownload)
             {
+                item.NeedsReprobe = false;
                 var probe = await ProbeUrlAsync(item, ct);
                 var fileName = !string.IsNullOrWhiteSpace(item.Name) && item.Name != item.Source
                     ? item.Name
                     : probe.FileName;
 
                 var finalPath = FormatHelper.GetUniqueFilePath(item.SaveDirectory, fileName);
-
-                int threadCount = Math.Clamp(item.ThreadCount, 1, 32);
-                // Only split into multiple segments if server supports Range and file is >= 512 KB
-                bool useMultiThread = probe.SupportsRange && probe.ContentLength >= 512 * 1024;
-                int actualSegments = useMultiThread ? threadCount : 1;
-
-                var segments = new List<SegmentInfo>();
-                if (probe.ContentLength > 0)
-                {
-                    long chunkSize = probe.ContentLength / actualSegments;
-                    for (int i = 0; i < actualSegments; i++)
-                    {
-                        long start = i * chunkSize;
-                        long end = (i == actualSegments - 1) ? probe.ContentLength - 1 : (start + chunkSize - 1);
-                        segments.Add(new SegmentInfo
-                        {
-                            Index = i,
-                            StartByte = start,
-                            EndByte = end,
-                            DownloadedBytes = 0,
-                            StatusText = "Đang kết nối..."
-                        });
-                    }
-                }
-                else
-                {
-                    segments.Add(new SegmentInfo
-                    {
-                        Index = 0,
-                        StartByte = 0,
-                        EndByte = -1,
-                        DownloadedBytes = 0,
-                        StatusText = "Đang tải..."
-                    });
-                }
+                var (segments, actualSegments) = BuildSegments(probe.ContentLength, probe.SupportsRange, item.ThreadCount, "Đang kết nối...");
 
                 await RunOnUiAsync(() =>
                 {
@@ -145,6 +112,45 @@ public sealed class HttpDownloadEngine : IDisposable
                     foreach (var seg in segments)
                         item.Segments.Add(seg);
                 });
+            }
+            else if (item.NeedsReprobe)
+            {
+                item.NeedsReprobe = false;
+                var probe = await ProbeUrlAsync(item, ct);
+                string existingPartPath = item.FilePath + ".tgpart";
+                bool sizeMatches = item.TotalBytes <= 0 || probe.ContentLength <= 0 || probe.ContentLength == item.TotalBytes;
+                bool canContinueExisting = probe.SupportsRange && sizeMatches && File.Exists(existingPartPath) && item.Segments.Count > 0;
+
+                if (canContinueExisting)
+                {
+                    await RunOnUiAsync(() =>
+                    {
+                        item.SupportsResume = true;
+                        if (item.TotalBytes <= 0 && probe.ContentLength > 0)
+                            item.TotalBytes = probe.ContentLength;
+                        foreach (var seg in item.Segments)
+                        {
+                            if (seg.TotalBytes <= 0 || seg.DownloadedBytes < seg.TotalBytes)
+                                seg.StatusText = "Đang kết nối...";
+                        }
+                    });
+                }
+                else
+                {
+                    var (segments, actualSegments) = BuildSegments(probe.ContentLength, probe.SupportsRange, item.ThreadCount, "Tải lại...");
+                    await RunOnUiAsync(() =>
+                    {
+                        if (probe.ContentLength > 0)
+                            item.TotalBytes = probe.ContentLength;
+                        item.SupportsResume = probe.SupportsRange;
+                        item.ThreadCount = actualSegments;
+                        item.DownloadedBytes = 0;
+                        item.ProgressPercent = 0;
+                        item.Segments.Clear();
+                        foreach (var seg in segments)
+                            item.Segments.Add(seg);
+                    });
+                }
             }
             else
             {
@@ -460,6 +466,66 @@ public sealed class HttpDownloadEngine : IDisposable
         }
     }
 
+    public async Task<ProbeResult> ProbeUrlInfoAsync(
+        string url,
+        string? referer = null,
+        string? cookieHeader = null,
+        string? userAgent = null,
+        CancellationToken ct = default)
+    {
+        var temp = new DownloadItem
+        {
+            Source = url,
+            Referer = referer,
+            CookieHeader = cookieHeader,
+            CustomUserAgent = userAgent
+        };
+        return await ProbeUrlAsync(temp, ct);
+    }
+
+    private static (List<SegmentInfo> Segments, int ActualSegments) BuildSegments(
+        long contentLength,
+        bool supportsRange,
+        int requestedThreads,
+        string initialStatus)
+    {
+        int threadCount = Math.Clamp(requestedThreads, 1, 32);
+        bool useMultiThread = supportsRange && contentLength >= 512 * 1024;
+        int actualSegments = useMultiThread ? threadCount : 1;
+
+        var segments = new List<SegmentInfo>();
+        if (contentLength > 0)
+        {
+            long chunkSize = contentLength / actualSegments;
+            for (int i = 0; i < actualSegments; i++)
+            {
+                long start = i * chunkSize;
+                long end = (i == actualSegments - 1) ? contentLength - 1 : (start + chunkSize - 1);
+                segments.Add(new SegmentInfo
+                {
+                    Index = i,
+                    StartByte = start,
+                    EndByte = end,
+                    DownloadedBytes = 0,
+                    StatusText = initialStatus
+                });
+            }
+        }
+        else
+        {
+            segments.Add(new SegmentInfo
+            {
+                Index = 0,
+                StartByte = 0,
+                EndByte = -1,
+                DownloadedBytes = 0,
+                StatusText = "Đang tải..."
+            });
+        }
+
+        return (segments, actualSegments);
+    }
+
     private async Task<ProbeResult> ProbeUrlAsync(DownloadItem item, CancellationToken ct)
     {
         string url = item.Source;
@@ -550,7 +616,7 @@ public sealed class HttpDownloadEngine : IDisposable
         return ExtractFileNameFromUrl(finalUri);
     }
 
-    private static string ExtractFileNameFromUrl(string url)
+    public static string? TryGetFileNameFromUrl(string url)
     {
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
@@ -558,7 +624,12 @@ public sealed class HttpDownloadEngine : IDisposable
             if (!string.IsNullOrWhiteSpace(segment) && segment != "/")
                 return segment;
         }
-        return $"download_{DateTime.Now:yyyyMMdd_HHmmss}.bin";
+        return null;
+    }
+
+    private static string ExtractFileNameFromUrl(string url)
+    {
+        return TryGetFileNameFromUrl(url) ?? $"download_{DateTime.Now:yyyyMMdd_HHmmss}.bin";
     }
 
     private static void RunOnUi(Action action)
@@ -587,5 +658,5 @@ public sealed class HttpDownloadEngine : IDisposable
         _httpClient.Dispose();
     }
 
-    private sealed record ProbeResult(long ContentLength, bool SupportsRange, string FileName);
+    public sealed record ProbeResult(long ContentLength, bool SupportsRange, string FileName);
 }

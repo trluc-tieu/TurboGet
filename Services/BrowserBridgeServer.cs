@@ -279,14 +279,28 @@ public sealed class BrowserBridgeServer : IDisposable
                 {
                     await dispatcher.InvokeAsync(async () =>
                     {
+                        Task<bool> ConfirmRedownloadOnUiAsync(DownloadItem existing)
+                        {
+                            _onFocusRequested?.Invoke();
+                            var owner = Application.Current?.MainWindow;
+                            var msg = $"File '{existing.Name}' đã có trong danh sách và đã tải hoàn thành.\nBạn có muốn tải lại không?";
+                            var result = owner is not null && owner.IsVisible
+                                ? MessageBox.Show(owner, msg, "File đã tồn tại", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                                : MessageBox.Show(msg, "File đã tồn tại", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                            return Task.FromResult(result == MessageBoxResult.Yes);
+                        }
+
                         if (isTorrent)
                         {
-                            added = await _manager.AddTorrentDownloadAsync(torrentSource);
+                            added = await _manager.AddOrResumeTorrentDownloadAsync(
+                                torrentSource,
+                                ConfirmRedownloadOnUiAsync);
                         }
                         else
                         {
-                            added = await _manager.AddHttpDownloadAsync(
+                            added = await _manager.AddOrResumeHttpDownloadAsync(
                                 url: url,
+                                confirmRedownloadAsync: ConfirmRedownloadOnUiAsync,
                                 fileName: payload.Filename,
                                 referer: payload.Referer,
                                 cookieHeader: payload.Cookie,

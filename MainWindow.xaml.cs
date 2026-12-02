@@ -78,9 +78,10 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    var added = await _manager.AddTorrentDownloadAsync(initialTorrent);
+                    var added = await _manager.AddOrResumeTorrentDownloadAsync(initialTorrent, ConfirmRedownloadAsync);
                     _downloadsView.Refresh();
-                    GridDownloads.SelectedItem = added;
+                    if (added is not null)
+                        GridDownloads.SelectedItem = added;
                 }
             };
         }
@@ -261,24 +262,39 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog() == true)
         {
-            DownloadItem added;
+            DownloadItem? added;
             if (dialog.SelectedType == DownloadType.Http)
             {
-                added = await _manager.AddHttpDownloadAsync(
+                added = await _manager.AddOrResumeHttpDownloadAsync(
                     dialog.SourceText,
-                    dialog.SaveDirectory,
-                    dialog.ThreadCount);
+                    ConfirmRedownloadAsync,
+                    saveDir: dialog.SaveDirectory,
+                    threadCount: dialog.ThreadCount,
+                    clearOldHeadersWhenNull: true);
             }
             else
             {
-                added = await _manager.AddTorrentDownloadAsync(
+                added = await _manager.AddOrResumeTorrentDownloadAsync(
                     dialog.SourceText,
-                    dialog.SaveDirectory);
+                    ConfirmRedownloadAsync,
+                    saveDir: dialog.SaveDirectory);
             }
 
             _downloadsView.Refresh();
-            GridDownloads.SelectedItem = added;
+            if (added is not null)
+                GridDownloads.SelectedItem = added;
         }
+    }
+
+    private Task<bool> ConfirmRedownloadAsync(DownloadItem existing)
+    {
+        var result = MessageBox.Show(
+            this,
+            $"File '{existing.Name}' đã có trong danh sách và đã tải hoàn thành.\nBạn có muốn tải lại không?",
+            "File đã tồn tại",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        return Task.FromResult(result == MessageBoxResult.Yes);
     }
 
     private async void BtnResume_Click(object sender, RoutedEventArgs e)
@@ -293,6 +309,49 @@ public partial class MainWindow : Window
         if (SelectedItem is null) return;
         await _manager.PauseAsync(SelectedItem);
         UpdateToolbarButtons();
+    }
+
+    private async void MenuUpdateLink_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item is null || item.Type != DownloadType.Http) return;
+
+        if (item.Status is DownloadStatus.Downloading or DownloadStatus.Queued)
+        {
+            await _manager.PauseAsync(item);
+        }
+
+        var dialog = new AddDownloadDialog(
+            item.SaveDirectory,
+            item.ThreadCount,
+            startInTorrentMode: false,
+            prefillSource: item.Source,
+            updateLinkOnly: true)
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            if (item.Status == DownloadStatus.Completed)
+            {
+                if (!await ConfirmRedownloadAsync(item)) return;
+                await _manager.RestartDownloadAsync(
+                    item,
+                    newSource: dialog.SourceText,
+                    threadCount: dialog.ThreadCount);
+            }
+            else
+            {
+                await _manager.ResumeWithUpdatedSourceAsync(
+                    item,
+                    dialog.SourceText,
+                    threadCount: dialog.ThreadCount,
+                    clearOldHeadersWhenNull: true);
+            }
+            _downloadsView.Refresh();
+            UpdateToolbarButtons();
+        }
     }
 
     private async void BtnDelete_Click(object sender, RoutedEventArgs e)

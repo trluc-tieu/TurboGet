@@ -12,7 +12,12 @@ public partial class AddDownloadDialog : Window
     public string SaveDirectory => TxtSaveDir.Text.Trim();
     public int ThreadCount => (int)SliderThreads.Value;
 
-    public AddDownloadDialog(string defaultSaveDir, int defaultThreads, bool startInTorrentMode = false, string? prefillSource = null)
+    public AddDownloadDialog(
+        string defaultSaveDir,
+        int defaultThreads,
+        bool startInTorrentMode = false,
+        string? prefillSource = null,
+        bool updateLinkOnly = false)
     {
         InitializeComponent();
 
@@ -20,7 +25,14 @@ public partial class AddDownloadDialog : Window
         SliderThreads.Value = Math.Clamp(defaultThreads, 1, 32);
         LblThreadValue.Text = $"{(int)SliderThreads.Value} luồng";
 
-        if (startInTorrentMode)
+        if (updateLinkOnly)
+        {
+            Title = "Cập nhật link tải mới & Tải tiếp";
+            RbHttp.IsChecked = true;
+            RbTorrent.IsEnabled = false;
+            TxtSaveDir.IsEnabled = false;
+        }
+        else if (startInTorrentMode)
         {
             RbTorrent.IsChecked = true;
         }
